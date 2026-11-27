@@ -13,13 +13,14 @@ import groovy.json.JsonSlurper
 @Field String DEFAULT_LOG_LEVEL = LOG_LEVELS[2]
 // Bump with any change that needs initialize() to run again (new schedules, MQTT handling):
 // a code push alone doesn't run updated(), so checkVersion() does it.
-@Field static final String CODE_VERSION = "1.2.5"
+@Field static final String CODE_VERSION = "1.2.6"
 
 metadata {
     definition(name: "ThinQ Connect Microwave Oven", namespace: "jonozzz", author: "Ionut Turturica",
                importUrl: "https://raw.githubusercontent.com/jonozzz/hubitat-thinqconnect/refs/heads/main/drivers/thinq_connect_microwave_oven.groovy") {
         capability "Sensor"
         capability "Switch"
+        capability "SwitchLevel"
         capability "Initialize"
         capability "Refresh"
 
@@ -197,6 +198,11 @@ def processStateData(data) {
     // Process lamp brightness
     if (lamp?.lampBrightness != null) {
         sendEvent(name: "lampBrightness", value: lamp.lampBrightness)
+
+        Integer level = brightnessToLevel(lamp.lampBrightness)
+        if (level != null) {
+            sendEvent(name: "level", value: level, unit: "%")
+        }
     }
 
     // Process error state
@@ -273,6 +279,24 @@ def setLampBrightness(brightness) {
         ]
     ]
     parent.sendDeviceCommand(deviceId, command)
+}
+
+// The lamp only has three steps: 0 = off (0%), 1 = low (50%), 2 = high (100%).
+// Any non-zero level never turns the lamp off: 1-50 -> low, 51-100 -> high.
+def setLevel(level, duration = null) {
+    logger("debug", "setLevel(${level}, ${duration})")
+    Integer pct = safeToInt(level)
+    Integer brightness = pct <= 0 ? 0 : (pct <= 50 ? 1 : 2)
+    setLampBrightness(brightness)
+}
+
+private Integer brightnessToLevel(brightness) {
+    switch (safeToInt(brightness)) {
+        case 0: return 0
+        case 1: return 50
+        case 2: return 100
+        default: return null
+    }
 }
 
 def setFanSpeedAndLampBrightness(fanSpeed, lampBrightness) {
