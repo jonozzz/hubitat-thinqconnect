@@ -242,40 +242,34 @@ def processStateData(data) {
     def airConOpModeRaw    = data.operation?.airConOperationMode    ?: null
     def airCleanOpModeRaw  = data.operation?.airCleanOperationMode  ?: null
 
-    // Derive switch state from runState or operation mode
-    def isPoweredOff = false
-    if (currentState || airConOpModeRaw) {
-        def modeText = currentState ?: airConOpModeRaw ?: ""
-        isPoweredOff = (modeText =~ /(?i)power_off|off/).asBoolean()
-        def switchState = isPoweredOff ? 'off' : 'on'
-        sendEvent(name: "switch", value: switchState)
-        if (logDescText && currentState) {
-            log.info "${device.displayName} CurrentState: ${currentState}, Switch: ${switchState}"
+    if (airConOpModeRaw)   sendEvent(name: "airConOperationMode",   value: cleanEnumValue(airConOpModeRaw))
+    if (airCleanOpModeRaw) sendEvent(name: "airCleanOperationMode", value: cleanEnumValue(airCleanOpModeRaw))
+
+    // MQTT updates are partial: keep the last raw values so a message without
+    // operation or job mode does not reset the switch or thermostat mode.
+    if (airConOpModeRaw)   state.lastAirConOperationMode   = airConOpModeRaw.toString()
+    if (airCleanOpModeRaw) state.lastAirCleanOperationMode = airCleanOpModeRaw.toString()
+    if (currentJobModeRaw) state.lastJobMode               = currentJobModeRaw.toString()
+
+    // 4. Switch state, thermostat mode & operating state
+    // Power comes from airConOperationMode (POWER_ON/POWER_OFF); runState.currentState is
+    // NORMAL/ERROR and stays NORMAL while the unit is off. airClean runs independently
+    // even when the AC is OFF, in which case the device is still "on".
+    if (airConOpModeRaw || airCleanOpModeRaw || currentJobModeRaw) {
+        boolean isPoweredOff = "POWER_OFF".equalsIgnoreCase(state.lastAirConOperationMode)
+        boolean airCleanRunning = "START".equalsIgnoreCase(state.lastAirCleanOperationMode)
+        String jobMode = state.lastJobMode
+
+        if (airConOpModeRaw || airCleanOpModeRaw) {
+            def switchState = (!isPoweredOff || airCleanRunning) ? "on" : "off"
+            sendEvent(name: "switch", value: switchState)
+            if (logDescText) log.info "${device.displayName} opMode:${state.lastAirConOperationMode} airClean:${state.lastAirCleanOperationMode} → switch:${switchState}"
         }
 
-    // 4. Switch state
-    // airConOperationMode is authoritative; airClean runs independently even when AC is OFF
-    def switchState = "off"
-    if (airConOpModeRaw == "POWER_ON") {
-        switchState = "on"
-    } else if (airCleanOpModeRaw == "START") {
-        // Air clean runs without compressor — device is still "on"
-        switchState = "on"
-    } else if (airConOpModeRaw == null && currentState != null) {
-        // Fallback: operation mode absent in response, derive from currentState
-        switchState = (currentState in ["POWER_OFF", "OFF"]) ? "off" : "on"
+        sendEvent(name: "thermostatMode", value: lgJobModeToThermostatMode(jobMode, isPoweredOff))
+        def operatingState = isPoweredOff ? "idle" : lgJobModeToOperatingState(jobMode)
+        sendEvent(name: "thermostatOperatingState", value: operatingState)
     }
-    sendEvent(name: "switch", value: switchState)
-    if (logDescText) log.info "${device.displayName} opMode:${airConOpModeRaw} airClean:${airCleanOpModeRaw} currentState:${currentState} → switch:${switchState}"
-
-    // 5. Thermostat mode & operating state
-    def isPoweredOff = (switchState == "off")
-    if (currentJobModeRaw != null || airConOpModeRaw != null) {
-        def thermostatMode = lgJobModeToThermostatMode(currentJobModeRaw, isPoweredOff)
-        sendEvent(name: "thermostatMode", value: thermostatMode)
-    }
-    def operatingState = isPoweredOff ? "idle" : lgJobModeToOperatingState(currentJobModeRaw)
-    sendEvent(name: "thermostatOperatingState", value: operatingState)
 
     // 6. Temperature
     if (data.temperatureInUnits) {
